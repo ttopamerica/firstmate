@@ -366,7 +366,124 @@ test_fail_closed_validation_and_symlinks() {
   expect_exit2 "symlinked data/ dir rejected on summary" "data directory is symlinked" \
     env FM_HOME="$sym_data_home" "$SIM" summary
 
-  pass "fail-closed exit 2 on invalid flags, slugs, duplicate ids, pending outcome, unknown ids, and symlinks"
+  expect_exit2 "invalid record --scope rejected" "invalid scope" \
+    env FM_HOME="$home" "$SIM" record \
+      --problem "ok-slug" --root-cause "r" --target "t" --change "c" \
+      --rationale "w" --predicted "p" --model "m" --harness "h" --domain "d" \
+      --scope "global"
+
+  expect_exit2 "invalid record --component rejected" "invalid component" \
+    env FM_HOME="$home" "$SIM" record \
+      --problem "ok-slug" --root-cause "r" --target "t" --change "c" \
+      --rationale "w" --predicted "p" --model "m" --harness "h" --domain "d" \
+      --component "widget"
+
+  expect_exit2 "invalid list --scope rejected" "invalid scope" \
+    env FM_HOME="$home" "$SIM" list --scope "universal"
+
+  expect_exit2 "invalid list --component rejected" "invalid component" \
+    env FM_HOME="$home" "$SIM" list --component "unknown"
+
+  pass "fail-closed exit 2 on invalid flags, slugs, scopes, components, duplicate ids, pending outcome, unknown ids, and symlinks"
+}
+
+test_scope_and_component_record_list_summary() {
+  local home list_human summary_json summary_human
+  home="$TMP_ROOT/scope-component-home"
+
+  FM_HOME="$home" "$SIM" record \
+    --id "sc-1" --problem "guard-ci" --root-cause "r1" --target "bin/fm-lint.sh" \
+    --change "c1" --rationale "w1" --predicted "p1" \
+    --model "claude-opus-4-6" --harness "claude" --domain "ci" \
+    --scope "invariant" --component "script" >/dev/null
+
+  FM_HOME="$home" "$SIM" record \
+    --id "sc-2" --problem "guard-ci" --root-cause "r2" --target ".agents/skills/evolve-harness/SKILL.md" \
+    --change "c2" --rationale "w2" --predicted "p2" \
+    --model "gpt-5.4" --harness "codex" --domain "delivery" \
+    --scope "domain" --component "skill" >/dev/null
+
+  FM_HOME="$home" "$SIM" record \
+    --id "sc-3" --problem "prompt-check" --root-cause "r3" --target "docs/prompt.md" \
+    --change "c3" --rationale "w3" --predicted "p3" \
+    --model "gpt-5.4" --harness "codex" --domain "delivery" \
+    --scope "domain" --component "tool-guidance" >/dev/null
+
+  assert_equals "sc-1" \
+    "$(FM_HOME="$home" "$SIM" list --scope "invariant" --json | jq -r '[.[].attempts[].id] | join(",")')" \
+    "list --scope invariant should return only invariant attempts"
+  assert_equals "sc-2,sc-3" \
+    "$(FM_HOME="$home" "$SIM" list --scope "domain" --json | jq -r '[.[].attempts[].id] | join(",")')" \
+    "list --scope domain should return only domain attempts"
+  assert_equals "sc-3" \
+    "$(FM_HOME="$home" "$SIM" list --component "tool-guidance" --json | jq -r '[.[].attempts[].id] | join(",")')" \
+    "list --component tool-guidance should filter accurately"
+  assert_equals "sc-2" \
+    "$(FM_HOME="$home" "$SIM" list --scope "domain" --component "skill" --json | jq -r '[.[].attempts[].id] | join(",")')" \
+    "list --scope + --component should compose filters"
+
+  list_human=$(FM_HOME="$home" "$SIM" list)
+  assert_contains "$list_human" "sc-1 [pending] {invariant/script}" "human list should render {invariant/script} tag"
+  assert_contains "$list_human" "sc-2 [pending] {domain/skill}" "human list should render {domain/skill} tag"
+  assert_contains "$list_human" "sc-3 [pending] {domain/tool-guidance}" "human list should render {domain/tool-guidance} tag"
+
+  summary_json=$(FM_HOME="$home" "$SIM" summary --json)
+  assert_equals "1" "$(printf '%s\n' "$summary_json" | jq '.by_scope.invariant')" "summary by_scope.invariant"
+  assert_equals "2" "$(printf '%s\n' "$summary_json" | jq '.by_scope.domain')" "summary by_scope.domain"
+  assert_equals "0" "$(printf '%s\n' "$summary_json" | jq '.by_scope.unclassified')" "summary by_scope.unclassified"
+  assert_equals "1" "$(printf '%s\n' "$summary_json" | jq '.by_component.script')" "summary by_component.script"
+  assert_equals "1" "$(printf '%s\n' "$summary_json" | jq '.by_component.skill')" "summary by_component.skill"
+  assert_equals "1" "$(printf '%s\n' "$summary_json" | jq '.by_component["tool-guidance"]')" "summary by_component.tool-guidance"
+  assert_equals "0" "$(printf '%s\n' "$summary_json" | jq '.by_component.prompt')" "summary by_component.prompt"
+  assert_equals "0" "$(printf '%s\n' "$summary_json" | jq '.by_component.unclassified')" "summary by_component.unclassified"
+
+  summary_human=$(FM_HOME="$home" "$SIM" summary)
+  assert_contains "$summary_human" "by_scope=invariant:1,domain:2,unclassified:0" "human summary should print by_scope breakdown"
+  assert_contains "$summary_human" "by_component=prompt:0,guardrail:0,memory:0,tool-guidance:1,subagent:0,skill:1,script:1,plugin:0,unclassified:0" "human summary should print by_component breakdown"
+
+  pass "record, list, and summary support --scope, --component, {scope/component} tags, and by_scope/by_component breakdowns"
+}
+
+test_legacy_schema_v1_compatibility() {
+  local home ledger folded_json list_human summary_json
+  home="$TMP_ROOT/legacy-home"
+  mkdir -p "$home/data"
+  ledger="$home/data/harness-sim.jsonl"
+
+  printf '%s\n' '{"schema_version":1,"kind":"attempt","id":"legacy-1","ts":"2026-12-01T00:00:00Z","problem":"old-bug","root_cause":"r","target":"t","change":"c","rationale":"w","predicted":"p","model":"claude-opus-4-6","harness":"claude","domain":"core","status":"pending"}' > "$ledger"
+
+  FM_HOME="$home" "$SIM" record \
+    --id "default-null-1" --problem "old-bug" --root-cause "r2" --target "t2" \
+    --change "c2" --rationale "w2" --predicted "p2" \
+    --model "gpt-5.4" --harness "codex" --domain "core" >/dev/null
+
+  FM_HOME="$home" "$SIM" record \
+    --id "new-classified-1" --problem "old-bug" --root-cause "r3" --target "t3" \
+    --change "c3" --rationale "w3" --predicted "p3" \
+    --model "gpt-5.4" --harness "codex" --domain "core" \
+    --scope "invariant" --component "guardrail" >/dev/null
+
+  assert_equals "null" "$(sed -n '2p' "$ledger" | jq -r '.scope')" "omitted --scope should default to null"
+  assert_equals "null" "$(sed -n '2p' "$ledger" | jq -r '.component')" "omitted --component should default to null"
+
+  folded_json=$(FM_HOME="$home" "$SIM" list --json)
+  assert_equals "null" "$(printf '%s\n' "$folded_json" | jq -r '.[0].attempts[0].scope')" "legacy entry without scope key should fold to null"
+  assert_equals "null" "$(printf '%s\n' "$folded_json" | jq -r '.[0].attempts[0].component')" "legacy entry without component key should fold to null"
+  assert_equals "new-classified-1" \
+    "$(FM_HOME="$home" "$SIM" list --scope "invariant" --json | jq -r '[.[].attempts[].id] | join(",")')" \
+    "scope filter should cleanly skip legacy entries"
+
+  list_human=$(FM_HOME="$home" "$SIM" list)
+  assert_contains "$list_human" "legacy-1 [pending] target=t" "legacy entry should omit {scope/component} tag when both are null"
+  assert_contains "$list_human" "new-classified-1 [pending] {invariant/guardrail}" "classified entry should include {invariant/guardrail} tag"
+
+  summary_json=$(FM_HOME="$home" "$SIM" summary --json)
+  assert_equals "1" "$(printf '%s\n' "$summary_json" | jq '.by_scope.invariant')" "summary counts classified scope alongside legacy"
+  assert_equals "2" "$(printf '%s\n' "$summary_json" | jq '.by_scope.unclassified')" "summary counts legacy and default-null under by_scope.unclassified"
+  assert_equals "1" "$(printf '%s\n' "$summary_json" | jq '.by_component.guardrail')" "summary counts classified component alongside legacy"
+  assert_equals "2" "$(printf '%s\n' "$summary_json" | jq '.by_component.unclassified')" "summary counts legacy and default-null under by_component.unclassified"
+
+  pass "legacy schema_version 1 entries without scope/component remain fully compatible"
 }
 
 fm_test_run \
@@ -375,4 +492,6 @@ fm_test_run \
   test_list_grouping_and_filtering \
   test_summary_counts_and_unique_provenance \
   test_zero_startup_memory_budget_impact \
-  test_fail_closed_validation_and_symlinks
+  test_fail_closed_validation_and_symlinks \
+  test_scope_and_component_record_list_summary \
+  test_legacy_schema_v1_compatibility
