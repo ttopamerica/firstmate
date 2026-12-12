@@ -16,17 +16,18 @@ def fetch_comments(repo: str, number: int) -> list:
             ("pulls/%d/comments" % number, "review-comment"),
             ("pulls/%d/reviews" % number, "review")):
         raw = subprocess.check_output(
-            ["gh", "api", "--paginate", "repos/%s/%s" % (repo, path)], text=True)
-        for row in json.loads(raw or "[]"):
-            body = (row.get("body") or "").strip()
-            if not body:
-                continue
-            rows.append({
-                "id": int(row["id"]),
-                "kind": kind,
-                "user": (row.get("user") or {}).get("login") or "unknown",
-                "body": body[:8000],
-            })
+            ["gh", "api", "--paginate", "--slurp", "repos/%s/%s" % (repo, path)], text=True)
+        for page in json.loads(raw or "[]"):
+            for row in (page if isinstance(page, list) else [page]):
+                body = (row.get("body") or "").strip()
+                if not body:
+                    continue
+                rows.append({
+                    "id": int(row["id"]),
+                    "kind": kind,
+                    "user": (row.get("user") or {}).get("login") or "unknown",
+                    "body": body[:8000],
+                })
     return rows
 
 
