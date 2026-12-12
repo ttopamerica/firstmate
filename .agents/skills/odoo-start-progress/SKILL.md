@@ -51,14 +51,14 @@ Copy GitHub comments from a worker pull request onto that Odoo task's GitHub tab
 Repeat comments are skipped:
 
 ```sh
-lib/odoo-task-notify/bin/odoo-task-github-sync <odoo-id> ttopamerica/odoo-gke <pr-number>
+lib/odoo-task-notify/bin/odoo-task-github-sync <odoo-id> <owner>/<repo> <pr-number>
 ```
 
 Update the GitHub tab's pull request, branch, and status from that same pull request.
 A different pull request already recorded on the task is left unchanged unless `--replace` is passed:
 
 ```sh
-lib/odoo-task-notify/bin/odoo-task-github-status <odoo-id> ttopamerica/odoo-gke <pr-number>
+lib/odoo-task-notify/bin/odoo-task-github-status <odoo-id> <owner>/<repo> <pr-number>
 ```
 
 Commands read `lib/odoo-task-notify/config.env` at runtime.
