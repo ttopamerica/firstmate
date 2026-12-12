@@ -4,12 +4,16 @@
 #   fm-harness-sim.sh record --problem <slug> --root-cause <text> --target <path> \
 #     --change <text> --rationale <text> --predicted <text> \
 #     --model <name> --harness <name> --domain <name> \
+#     [--scope <invariant|domain>] \
+#     [--component <prompt|guardrail|memory|tool-guidance|subagent|skill|script|plugin>] \
 #     [--pr <ref>] [--commit <sha>] [--status <status>] [--id <id>]
 #   fm-harness-sim.sh outcome <attempt-id> --observed <text> \
 #     --status <confirmed|revised|regressed|reverted> \
 #     [--model <name>] [--harness <name>] [--domain <name>]
 #   fm-harness-sim.sh list [--problem <slug>] [--model <name>] [--harness <name>] \
-#     [--domain <name>] [--pending] [--json]
+#     [--domain <name>] [--scope <invariant|domain>] \
+#     [--component <prompt|guardrail|memory|tool-guidance|subagent|skill|script|plugin>] \
+#     [--pending] [--json]
 #   fm-harness-sim.sh summary [--json]
 #   fm-harness-sim.sh --help
 #
@@ -18,8 +22,8 @@
 # so it adds zero tokens to the startup-memory budget.
 # Respects FM_ROOT_OVERRIDE, FM_HOME, and FM_DATA_OVERRIDE.
 # Fails closed with exit code 2 on missing required flags, invalid slugs,
-# duplicate attempt ids, invalid statuses, unknown attempt ids, or symlinked
-# data/ or data/harness-sim.jsonl paths.
+# invalid scopes or components, duplicate attempt ids, invalid statuses,
+# unknown attempt ids, or symlinked data/ or data/harness-sim.jsonl paths.
 set -eu
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -29,7 +33,7 @@ DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
 LEDGER="$DATA/harness-sim.jsonl"
 
 usage() {
-  sed -n '2,22{s/^# \{0,1\}//;p;}' "$0"
+  sed -n '2,26{s/^# \{0,1\}//;p;}' "$0"
 }
 
 die() {
@@ -90,6 +94,20 @@ validate_outcome_status() {
   esac
 }
 
+validate_scope() {
+  case "$1" in
+    invariant|domain) return 0 ;;
+    *) die "invalid scope '$1' (expected invariant or domain)" ;;
+  esac
+}
+
+validate_component() {
+  case "$1" in
+    prompt|guardrail|memory|tool-guidance|subagent|skill|script|plugin) return 0 ;;
+    *) die "invalid component '$1' (expected prompt, guardrail, memory, tool-guidance, subagent, skill, script, or plugin)" ;;
+  esac
+}
+
 require_flag_value() {
   local flag=$1 count=$2
   [ "$count" -ge 2 ] || die "missing value for $flag"
@@ -124,7 +142,8 @@ next_attempt_id() {
 
 cmd_record() {
   local problem="" root_cause="" target="" change="" rationale="" predicted=""
-  local model="" harness="" domain="" pr="" commit="" status="pending" id=""
+  local model="" harness="" domain="" scope="" component="" pr="" commit=""
+  local status="pending" id=""
   local ts line
 
   while [ "$#" -gt 0 ]; do
@@ -138,6 +157,8 @@ cmd_record() {
       --model)      require_flag_value "$1" "$#"; model=$2; shift 2 ;;
       --harness)    require_flag_value "$1" "$#"; harness=$2; shift 2 ;;
       --domain)     require_flag_value "$1" "$#"; domain=$2; shift 2 ;;
+      --scope)      require_flag_value "$1" "$#"; scope=$2; shift 2 ;;
+      --component)  require_flag_value "$1" "$#"; component=$2; shift 2 ;;
       --pr)         require_flag_value "$1" "$#"; pr=$2; shift 2 ;;
       --commit)     require_flag_value "$1" "$#"; commit=$2; shift 2 ;;
       --status)     require_flag_value "$1" "$#"; status=$2; shift 2 ;;
@@ -157,6 +178,12 @@ cmd_record() {
   [ -n "$harness" ]    || die "--harness is required"
   [ -n "$domain" ]     || die "--domain is required"
   validate_record_status "$status"
+  if [ -n "$scope" ]; then
+    validate_scope "$scope"
+  fi
+  if [ -n "$component" ]; then
+    validate_component "$component"
+  fi
 
   require_jq
   check_ledger_path_safe
@@ -191,6 +218,8 @@ cmd_record() {
     --arg model "$model" \
     --arg harness "$harness" \
     --arg domain "$domain" \
+    --arg scope "$scope" \
+    --arg component "$component" \
     --arg pr "$pr" \
     --arg commit "$commit" \
     --arg status "$status" \
@@ -208,6 +237,8 @@ cmd_record() {
       model: $model,
       harness: $harness,
       domain: $domain,
+      scope: (if $scope == "" then null else $scope end),
+      component: (if $component == "" then null else $component end),
       status: $status
     }
     + (if $pr != "" then {pr: $pr} else {} end)
@@ -295,6 +326,8 @@ fold_attempts_json() {
         | select(.kind == "attempt")
         | ($outcomes_by_id[.id] // []) as $outs
         | . + {
+            scope: (.scope // null),
+            component: (.component // null),
             initial_status: .status,
             status: (if ($outs | length) > 0 then $outs[-1].status else .status end),
             outcomes: $outs
@@ -304,24 +337,33 @@ fold_attempts_json() {
 }
 
 cmd_list() {
-  local problem="" model="" harness="" domain="" pending=0 as_json=0
+  local problem="" model="" harness="" domain="" scope="" component=""
+  local pending=0 as_json=0
   local folded grouped
 
   while [ "$#" -gt 0 ]; do
     case "$1" in
-      --problem) require_flag_value "$1" "$#"; problem=$2; shift 2 ;;
-      --model)   require_flag_value "$1" "$#"; model=$2; shift 2 ;;
-      --harness) require_flag_value "$1" "$#"; harness=$2; shift 2 ;;
-      --domain)  require_flag_value "$1" "$#"; domain=$2; shift 2 ;;
-      --pending) pending=1; shift ;;
-      --json)    as_json=1; shift ;;
-      -h|--help) usage; exit 0 ;;
-      *)         die "unknown option for list: $1" ;;
+      --problem)   require_flag_value "$1" "$#"; problem=$2; shift 2 ;;
+      --model)     require_flag_value "$1" "$#"; model=$2; shift 2 ;;
+      --harness)   require_flag_value "$1" "$#"; harness=$2; shift 2 ;;
+      --domain)    require_flag_value "$1" "$#"; domain=$2; shift 2 ;;
+      --scope)     require_flag_value "$1" "$#"; scope=$2; shift 2 ;;
+      --component) require_flag_value "$1" "$#"; component=$2; shift 2 ;;
+      --pending)   pending=1; shift ;;
+      --json)      as_json=1; shift ;;
+      -h|--help)   usage; exit 0 ;;
+      *)           die "unknown option for list: $1" ;;
     esac
   done
 
   if [ -n "$problem" ]; then
     validate_slug "$problem" "problem slug"
+  fi
+  if [ -n "$scope" ]; then
+    validate_scope "$scope"
+  fi
+  if [ -n "$component" ]; then
+    validate_component "$component"
   fi
 
   require_jq
@@ -333,6 +375,8 @@ cmd_list() {
     --arg model "$model" \
     --arg harness "$harness" \
     --arg domain "$domain" \
+    --arg scope "$scope" \
+    --arg component "$component" \
     --argjson pending "$pending" '
     [ .[]
       | select($problem == "" or .problem == $problem)
@@ -340,6 +384,8 @@ cmd_list() {
       | select($model == "" or .model == $model or any(.outcomes[]; (.model // "") == $model))
       | select($harness == "" or .harness == $harness or any(.outcomes[]; (.harness // "") == $harness))
       | select($domain == "" or .domain == $domain or any(.outcomes[]; (.domain // "") == $domain))
+      | select($scope == "" or (.scope // "") == $scope)
+      | select($component == "" or (.component // "") == $component)
     ]
     | group_by(.problem)
     | map({problem: .[0].problem, attempts: .})
@@ -357,7 +403,9 @@ cmd_list() {
       .[] |
       "problem: \(.problem) (\(.attempts | length) attempt\(if (.attempts | length) == 1 then "" else "s" end))",
       (.attempts[] |
-        "  \(.id) [\(.status)] target=\(.target) model=\(.model) harness=\(.harness) domain=\(.domain)"
+        "  \(.id) [\(.status)]"
+        + (if (.scope != null or .component != null) then " {\(.scope // "-")/\(.component // "-")}" else "" end)
+        + " target=\(.target) model=\(.model) harness=\(.harness) domain=\(.domain)"
         + (if (.pr // "") != "" then " pr=\(.pr)" else "" end)
         + (if (.commit // "") != "" then " commit=\(.commit)" else "" end),
         "    root_cause: \(.root_cause)",
@@ -400,6 +448,22 @@ cmd_summary() {
       revised: ([.[] | select(.status == "revised")] | length),
       regressed: ([.[] | select(.status == "regressed")] | length),
       reverted: ([.[] | select(.status == "reverted")] | length),
+      by_scope: {
+        invariant: ([.[] | select(.scope == "invariant")] | length),
+        domain: ([.[] | select(.scope == "domain")] | length),
+        unclassified: ([.[] | select(.scope == null)] | length)
+      },
+      by_component: {
+        prompt: ([.[] | select(.component == "prompt")] | length),
+        guardrail: ([.[] | select(.component == "guardrail")] | length),
+        memory: ([.[] | select(.component == "memory")] | length),
+        "tool-guidance": ([.[] | select(.component == "tool-guidance")] | length),
+        subagent: ([.[] | select(.component == "subagent")] | length),
+        skill: ([.[] | select(.component == "skill")] | length),
+        script: ([.[] | select(.component == "script")] | length),
+        plugin: ([.[] | select(.component == "plugin")] | length),
+        unclassified: ([.[] | select(.component == null)] | length)
+      },
       models: (([.[].model] + [.[].outcomes[]?.model // empty]) | map(select(length > 0)) | unique),
       harnesses: (([.[].harness] + [.[].outcomes[]?.harness // empty]) | map(select(length > 0)) | unique)
     }
@@ -418,6 +482,8 @@ cmd_summary() {
     "revised=\(.revised)",
     "regressed=\(.regressed)",
     "reverted=\(.reverted)",
+    "by_scope=invariant:\(.by_scope.invariant),domain:\(.by_scope.domain),unclassified:\(.by_scope.unclassified)",
+    "by_component=prompt:\(.by_component.prompt),guardrail:\(.by_component.guardrail),memory:\(.by_component.memory),tool-guidance:\(.by_component["tool-guidance"]),subagent:\(.by_component.subagent),skill:\(.by_component.skill),script:\(.by_component.script),plugin:\(.by_component.plugin),unclassified:\(.by_component.unclassified)",
     "models=\(.models | join(","))",
     "harnesses=\(.harnesses | join(","))"
   '
