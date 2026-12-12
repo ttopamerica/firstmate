@@ -114,11 +114,16 @@ require_flag_value() {
 }
 
 attempt_exists() {
-  local target_id=$1
+  local target_id=$1 rc=0
   [ -f "$LEDGER" ] || return 1
   jq -es --arg id "$target_id" \
     'any(.[]; .kind == "attempt" and .id == $id)' \
-    "$LEDGER" >/dev/null 2>&1
+    "$LEDGER" >/dev/null 2>&1 || rc=$?
+  case "$rc" in
+    0) return 0 ;;
+    1) return 1 ;;
+    *) die "failed to parse existing ledger: $LEDGER" ;;
+  esac
 }
 
 next_attempt_id() {

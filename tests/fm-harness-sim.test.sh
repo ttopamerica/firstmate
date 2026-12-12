@@ -384,7 +384,20 @@ test_fail_closed_validation_and_symlinks() {
   expect_exit2 "invalid list --component rejected" "invalid component" \
     env FM_HOME="$home" "$SIM" list --component "unknown"
 
-  pass "fail-closed exit 2 on invalid flags, slugs, scopes, components, duplicate ids, pending outcome, unknown ids, and symlinks"
+  local corrupt_home="$TMP_ROOT/corrupt-home"
+  mkdir -p "$corrupt_home/data"
+  printf '%s\n' '{not valid json' > "$corrupt_home/data/harness-sim.jsonl"
+
+  expect_exit2 "corrupt ledger rejected on record --id" "failed to parse existing ledger" \
+    env FM_HOME="$corrupt_home" "$SIM" record \
+      --id "after-corrupt" --problem "ok-slug" --root-cause "r" --target "t" --change "c" \
+      --rationale "w" --predicted "p" --model "m" --harness "h" --domain "d"
+  expect_exit2 "corrupt ledger rejected on outcome" "failed to parse existing ledger" \
+    env FM_HOME="$corrupt_home" "$SIM" outcome "after-corrupt" --observed "x" --status "confirmed"
+  assert_equals "1" "$(wc -l < "$corrupt_home/data/harness-sim.jsonl" | tr -d ' ')" \
+    "corrupt ledger must not be appended to"
+
+  pass "fail-closed exit 2 on invalid flags, slugs, scopes, components, duplicate ids, pending outcome, unknown ids, symlinks, and corrupt JSONL"
 }
 
 test_scope_and_component_record_list_summary() {
